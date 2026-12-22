@@ -14,8 +14,8 @@ from anysolver_api.exceptions import (
 
 API_BASE = "https://api.anysolver.com"
 
-# Every task ends within 30 minutes, so one minute more always reads the final status.
-DEFAULT_TIMEOUT = 31 * 60
+# A task can run for up to 30 minutes, so one that outlasts this may still finish.
+DEFAULT_TIMEOUT = 3 * 60
 # solveTask holds the request for up to 80 seconds. Closing it earlier loses the taskId.
 SOLVE_TASK_REQUEST_TIMEOUT = 90
 

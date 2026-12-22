@@ -46,12 +46,12 @@ result = solver.solve(
     settings = {
         "routing": { "mode": "autoCheapest" }
     },
-    timeout = 120, # how long to wait for solution, 31 minutes by default
+    timeout = 120, # how long to wait for solution, 3 minutes by default
     delay = 5 # time between checks
 )['token']
 ```
 
-Every task ends within 30 minutes, so the default `timeout` always sees the final result. A task you stop waiting for keeps running and is still charged if it succeeds.
+A task can run for up to 30 minutes. One you stop waiting for keeps running and is still charged if it succeeds, so catch `AnySolverTimeoutError` to pick it up again (see [Error handling](#error-handling)), or pass `timeout = 31 * 60` to always wait for the final result.
 
 ### Other calls
 ```py

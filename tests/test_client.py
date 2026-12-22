@@ -168,6 +168,13 @@ def test_timeout_carries_task_id_and_can_be_resumed(api, clock, solver):
     assert solver.waitForResult(e.value.task_id) == READY
 
 
+def test_default_timeout_is_three_minutes(api, clock, solver):
+    api.replies = [CREATED, PROCESSING]
+    with pytest.raises(AnySolverTimeoutError):
+        solver.solve(TASK)
+    assert clock.now == 180
+
+
 def test_task_finishing_during_last_wait_is_returned(api, clock, solver):
     api.replies = [CREATED, PROCESSING, READY]
     assert solver.solve(TASK, timeout=3, delay=5) == {"token": "tok"}
