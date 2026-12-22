@@ -3,7 +3,7 @@
 Unofficial API wrapper for the [AnySolver](https://anysolver.com/) service.
 
 ## Requirements
-- Python 3.12
+- Python 3.10+
 
 ## Installation
 ```
@@ -46,26 +46,71 @@ result = solver.solve(
     settings = {
         "routing": { "mode": "autoCheapest" }
     },
-    timeout = 120, # how long to wait for solution
+    timeout = 120, # how long to wait for solution, 31 minutes by default
     delay = 5 # time between checks
 )['token']
 ```
 
+Every task ends within 30 minutes, so the default `timeout` always sees the final result. A task you stop waiting for keeps running and is still charged if it succeeds.
+
+### Other calls
+```py
+# Create and wait in one request, with no polling delay. Returns the whole result.
+result = solver.solveTask({...})
+print(result["solution"], result["cost"], result["provider"])
+
+# Same as solve(), but returns the whole result instead of just the solution.
+result = solver.solveFull({...})
+
+# Create a task now and collect it later.
+task_id = solver.createTask({...})
+result = solver.waitForResult(task_id)
+
+# True if the API is up and accepting tasks.
+solver.health()
+```
+
+### Proxies
+With a single proxy, a new API key also needs `allowProxyReuse`, otherwise the request is refused:
+```py
+result = solver.solve(
+    {
+        "type": "ReCaptchaV2Token",
+        "websiteKey": "KEY",
+        "websiteURL": "https://someurl.com/",
+        "proxy": "http://user:pass@host:port"
+    },
+    settings = { "allowProxyReuse": True }
+)
+```
+
 ## Error handling
 
-All API errors raise one of the following:
+Every API error is an `AnySolverError`. Check `e.code` to see what went wrong, using the [list of error codes](https://anysolver.com/docs/errors/error-codes):
 ```py
-from anysolver_api.exceptions import AnySolverExternalError, AnySolverInternalError, AnySolverTimeoutError
+from anysolver_api import AnySolverError, AnySolverTimeoutError
 
 try:
     result = solver.solve({...})
-except AnySolverExternalError as e:
-    # invalid input, bad task, etc.
-    ...
-except AnySolverInternalError as e:
-    # error on AnySolver's side
-    ...
 except AnySolverTimeoutError as e:
-    # task didn't finish in time
-    ...
+    # still running: pick it up again instead of paying for a new task
+    result = solver.waitForResult(e.task_id)["solution"]
+except AnySolverError as e:
+    print(e.code, e.description, e.task_id, e.cost)
+```
+
+| Exception | When |
+| --- | --- |
+| `AnySolverTimeoutError` | The task was still running when `timeout` ran out |
+| `AnySolverNetworkError` | AnySolver could not be reached, or sent an invalid reply. Also a `requests.RequestException` |
+| `AnySolverExternalError` | The API returned `errorId` 1 |
+| `AnySolverInternalError` | The API returned `errorId` 2. This can still be your input, e.g. `VALIDATION_ERROR` |
+
+Temporary errors while waiting for a task are retried for you. Creating a task is never retried, because a request that got no reply may still have created one and you could be charged twice.
+
+## Development
+```
+uv run pytest
+uv run ruff check
+uv run mypy src
 ```
