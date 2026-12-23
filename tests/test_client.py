@@ -44,6 +44,7 @@ class FakeAPI:
     def __init__(self):
         self.replies = []
         self.requests = []
+        self.headers = []
         self.connections = set()
         api = self
 
@@ -53,6 +54,7 @@ class FakeAPI:
             def handle_request(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 api.requests.append((self.command, self.path, json.loads(body) if body else None))
+                api.headers.append(self.headers)
                 api.connections.add(self.client_address)
                 reply = api.replies.pop(0) if len(api.replies) > 1 else api.replies[0]
                 if reply == DROP:
@@ -130,7 +132,8 @@ def test_solve_returns_solution(api, clock, solver):
         ("POST", "/getTaskResult", {"clientKey": "KEY", "taskId": "T1"}),
     ]
     assert clock.sleeps == [5]
-    assert len(api.connections) == 1
+    # One connection for creating the task, and one shared by both polls.
+    assert len(api.connections) == 2
 
 
 def test_settings_left_out_when_not_given(api, solver):
@@ -163,6 +166,13 @@ def test_timeout_carries_task_id_and_can_be_resumed(api, clock, solver):
 
     api.replies = [READY]
     assert solver.waitForResult(e.value.task_id) == READY
+
+
+def test_default_timeout_is_three_minutes(api, clock, solver):
+    api.replies = [CREATED, PROCESSING]
+    with pytest.raises(AnySolverTimeoutError):
+        solver.solve(TASK)
+    assert clock.now == 180
 
 
 def test_task_finishing_during_last_wait_is_returned(api, clock, solver):
@@ -219,6 +229,27 @@ def test_failed_task_error_details(api, clock, solver):
     assert e.value.cost == 0
 
 
+def test_error_carries_the_whole_reply(api, clock, solver):
+    failed = {
+        **FAILED,
+        "errorCode": "PROXY_BANNED",
+        "provider": "SCTG",
+        "usedProxy": {"index": 3, "host": "1.2.3.4"},
+        "retry": {"totalAttempts": 1},
+    }
+    api.replies = [CREATED, failed]
+    with pytest.raises(AnySolverExternalError) as e:
+        solver.solve(TASK)
+    assert e.value.result == failed
+
+
+def test_error_without_a_reply_has_no_result(api, solver):
+    api.replies = [DROP]
+    with pytest.raises(AnySolverNetworkError) as e:
+        solver.getBalance()
+    assert e.value.result is None
+
+
 def test_error_id_2_raises_internal_error(api, solver):
     api.replies = [{"errorId": 2, "errorCode": "VALIDATION_ERROR", "errorDescription": "Bad."}]
     with pytest.raises(AnySolverInternalError) as e:
@@ -234,6 +265,27 @@ def test_creating_a_task_is_never_resent(api, clock, solver, method, problem):
     with pytest.raises(AnySolverError):
         getattr(solver, method)(TASK)
     assert len(api.requests) == 1
+
+
+@pytest.mark.parametrize(("method", "reply"), [("createTask", CREATED), ("solveTask", READY)])
+def test_creating_a_task_does_not_reuse_an_idle_connection(api, solver, method, reply):
+    api.replies = [{"errorId": 0, "balance": 1}]
+    solver.getBalance()
+    idle = set(api.connections)
+
+    api.replies = [reply]
+    getattr(solver, method)(TASK)
+    assert len(api.connections - idle) == 1
+
+
+def test_creating_a_task_keeps_session_settings(api, solver):
+    api.replies = [CREATED]
+    solver.session.proxies = {"http": api.url}
+    solver.session.headers["X-Test"] = "1"
+    solver.createTask(TASK)
+    # A proxied request names the full URL instead of just the path.
+    assert api.paths == [f"{api.url}/createTask"]
+    assert api.headers[0]["X-Test"] == "1"
 
 
 def test_network_error_is_also_a_requests_exception(api, solver):
@@ -272,13 +324,13 @@ def test_solve_task_waits_at_least_90_seconds(api, monkeypatch, request_timeout,
     api.replies = [READY]
     solver = AnySolver("KEY", request_timeout=request_timeout)
     timeouts = []
-    real_post = solver.session.post
+    real_post = requests.Session.post
 
     def post(*args, **kwargs):
         timeouts.append(kwargs["timeout"])
         return real_post(*args, **kwargs)
 
-    monkeypatch.setattr(solver.session, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     solver.solveTask(TASK)
     solver.getTaskResult("T1")
     assert timeouts == [expected, request_timeout]

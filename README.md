@@ -46,12 +46,12 @@ result = solver.solve(
     settings = {
         "routing": { "mode": "autoCheapest" }
     },
-    timeout = 120, # how long to wait for solution, 31 minutes by default
+    timeout = 120, # how long to wait for solution, 3 minutes by default
     delay = 5 # time between checks
 )['token']
 ```
 
-Every task ends within 30 minutes, so the default `timeout` always sees the final result. A task you stop waiting for keeps running and is still charged if it succeeds.
+A task can run for up to 30 minutes. One you stop waiting for keeps running and is still charged if it succeeds, so catch `AnySolverTimeoutError` to pick it up again (see [Error handling](#error-handling)), or pass `timeout = 31 * 60` to always wait for the final result.
 
 ### Other calls
 ```py
@@ -62,13 +62,15 @@ print(result["solution"], result["cost"], result["provider"])
 # Same as solve(), but returns the whole result instead of just the solution.
 result = solver.solveFull({...})
 
-# Create a task now and collect it later.
+# Create a task now and collect it later, within 5 minutes of it finishing.
 task_id = solver.createTask({...})
 result = solver.waitForResult(task_id)
 
 # True if the API is up and accepting tasks.
 solver.health()
 ```
+
+AnySolver deletes a task 5 minutes after it finishes. Collecting it later raises `TASK_NOT_FOUND`, and the solution is lost even though you paid for it.
 
 ### Proxies
 With a single proxy, a new API key also needs `allowProxyReuse`, otherwise the request is refused:
@@ -78,6 +80,7 @@ result = solver.solve(
         "type": "ReCaptchaV2Token",
         "websiteKey": "KEY",
         "websiteURL": "https://someurl.com/",
+        "pageTitle": "Title of the page",
         "proxy": "http://user:pass@host:port"
     },
     settings = { "allowProxyReuse": True }
@@ -98,6 +101,8 @@ except AnySolverTimeoutError as e:
 except AnySolverError as e:
     print(e.code, e.description, e.task_id, e.cost)
 ```
+
+`e.result` is the API's whole reply, or `None` if there was no valid one. For a failed task it can include `provider`, `usedProxy` (with its `index` in your proxy list) and, with `settings = { "statistics": True }`, every attempt in `retry`. `usedProxy` contains the proxy's password, so be careful when logging it.
 
 | Exception | When |
 | --- | --- |

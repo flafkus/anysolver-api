@@ -14,14 +14,17 @@ from anysolver_api.exceptions import (
 
 API_BASE = "https://api.anysolver.com"
 
-# Every task ends within 30 minutes, so one minute more always reads the final status.
-DEFAULT_TIMEOUT = 31 * 60
+# A task can run for up to 30 minutes, so one that outlasts this may still finish.
+DEFAULT_TIMEOUT = 3 * 60
 # solveTask holds the request for up to 80 seconds. Closing it earlier loses the taskId.
 SOLVE_TASK_REQUEST_TIMEOUT = 90
 
 # Refused requests that are worth sending again unchanged.
 RETRY_CODES = {"RATE_LIMITED", "SERVICE_UNAVAILABLE", "INTERNAL_ERROR"}
 MAX_POLL_ATTEMPTS = 5
+
+# Session settings that also apply to requests sent on a connection of their own.
+SESSION_SETTINGS = ("headers", "auth", "proxies", "verify", "cert", "trust_env")
 
 
 class AnySolver:
@@ -30,11 +33,17 @@ class AnySolver:
         self.request_timeout = request_timeout
         self.session = requests.Session()
 
-    def post(self, url: str, json: dict, timeout: float | None = None) -> dict[str, Any]:
+    def post(
+        self, url: str, json: dict, timeout: float | None = None, fresh: bool = False
+    ) -> dict[str, Any]:
+        """Send a request and return the reply, raising if it is an error.
+
+        `fresh` opens a new connection. An idle one may have been dropped without
+        notice, which matters for requests that cannot be sent again.
+        """
+        send = self._postFresh if fresh else self.session.post
         try:
-            res = self.session.post(
-                f"{API_BASE}{url}", json=json, timeout=timeout or self.request_timeout
-            )
+            res = send(f"{API_BASE}{url}", json=json, timeout=timeout or self.request_timeout)
             data = res.json()
         except requests.RequestException as e:
             raise AnySolverNetworkError(f"{url} request failed: {e}") from e
@@ -51,6 +60,7 @@ class AnySolver:
                 description=data.get("errorDescription"),
                 task_id=data.get("taskId"),
                 cost=data.get("cost"),
+                result=data,
             )
 
         return data
@@ -61,7 +71,7 @@ class AnySolver:
         Never resent automatically: a request that got no reply may still have
         created a task, and sending it again could charge you twice.
         """
-        return self.post("/createTask", json=self._taskBody(task, settings))["taskId"]
+        return self.post("/createTask", json=self._taskBody(task, settings), fresh=True)["taskId"]
 
     def getTaskResult(self, taskId: str) -> dict[str, Any]:
         """Read a task's current state once. Raises if the task failed."""
@@ -129,6 +139,7 @@ class AnySolver:
             "/solveTask",
             json=self._taskBody(task, settings),
             timeout=max(self.request_timeout, SOLVE_TASK_REQUEST_TIMEOUT),
+            fresh=True,
         )
         if result.get("status") == "ready":
             return result
@@ -155,6 +166,12 @@ class AnySolver:
     ) -> dict[str, Any]:
         """Create a task, wait for it and return its solution."""
         return self.solveFull(task, settings, timeout, delay)["solution"]
+
+    def _postFresh(self, url: str, **kwargs: Any) -> requests.Response:
+        with requests.Session() as session:
+            for name in SESSION_SETTINGS:
+                setattr(session, name, getattr(self.session, name))
+            return session.post(url, **kwargs)
 
     def _taskBody(self, task: dict, settings: dict | None) -> dict[str, Any]:
         data = {"clientKey": self.API_KEY, "task": task}
